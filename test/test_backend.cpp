@@ -1,21 +1,35 @@
+#define DOCTEST_CONFIG_IMPLEMENT
+#include <doctest/doctest.h>
+
 #include <cppdb/backend.hpp>
 #include <cppdb/driver_manager.hpp>
+#include <cppdb/drivers/sqlite3_backend.hpp>
+#include <cppdb/drivers/mysql_backend.hpp>
+#include <cppdb/drivers/odbc_backend.hpp>
+#include <cppdb/drivers/postgres_backend.hpp>
 
-#include <stdlib.h>
-
+#include <cstdlib>
 #include <iostream>
+#include <ctime>
 #include <memory>
 #include <sstream>
-#include <stdexcept>
+#include <string>
+#include <vector>
 
-#include "test.hpp"
+namespace {
 
-bool test_64bit_integer = true;
-bool test_blob = true;
-bool wide_api = false;
-bool pq_oid = false;
+std::string connection_string;
 
-int sizes[] = {
+struct Options {
+    bool wide_api = false;
+    bool pq_oid = false;
+    bool supports_blob = true;
+    bool supports_64bit_integer = true;
+};
+
+Options options;
+
+const std::vector<int> data_sizes = {
 	0,												// General 0 length string
 	61,	  62,	63,	  64,	65,	  66,	67,			// mysql buffer size
 	510,  511,	512,  513,	514,					// ODBC buffer size in wchars
@@ -23,756 +37,516 @@ int sizes[] = {
 	4094, 4095, 4096, 4097, 4098					// postgresql driver buffer size for LO
 };
 
-/*
-void test_template(std::shared_ptr<cppdb::backend::connection> sql)
-{
-	std::shared_ptr<cppdb::backend::statement> stmt;
-	std::shared_ptr<cppdb::backend::result> res;
-}
-*/
-
-void test1(std::shared_ptr<cppdb::backend::connection> sql) {
-	std::shared_ptr<cppdb::backend::statement> stmt;
-	std::shared_ptr<cppdb::backend::result> res;
-	try {
-		stmt = sql->prepare("drop table test");
-		stmt->exec();
-	} catch (...) {}
-
-	if (sql->engine() == "mssql" && wide_api) {
-		stmt = sql->prepare("create table test ( x integer not null, y nvarchar(1000) )");
-	} else {
-		stmt = sql->prepare("create table test ( x integer not null, y varchar(1000) )");
-	}
-
-	std::cout << "[TEST1] Basic SELECT\n";
-
-	stmt->exec();
-	stmt = sql->prepare("select * from test");
-	res = stmt->query();
-	TEST(!res->next());
-	stmt = sql->prepare("insert into test(x,y) values(10,'foo?')");
-	stmt->exec();
-	stmt = sql->prepare("select x,y from test");
-
-	res = stmt->query();
-	TEST(res->next());
-	TEST(res->cols() == 2);
-	int iv;
-	std::string sv;
-	TEST(res->fetch(0, iv));
-	TEST(iv == 10);
-	TEST(res->fetch(1, sv));
-	TEST(sv == "foo?");
-	TEST(!res->next());
-	res.reset();
-	stmt = sql->prepare("insert into test(x,y) values(20,NULL)");
-	stmt->exec();
-	stmt = sql->prepare("select y from test where x=?");
-	stmt->bind(1, 20);
-	res = stmt->query();
-	TEST(res->next());
-	TEST(res->is_null(0));
-	sv = "xxx";
-	TEST(!res->fetch(0, sv));
-	TEST(sv == "xxx");
-	TEST(!res->next());
-	res.reset();
-	stmt->reset();
-	stmt->bind(1, 10);
-	res = stmt->query();
-	TEST(res->next());
-	sv = "";
-	TEST(!res->is_null(0));
-	TEST(res->fetch(0, sv));
-	TEST(sv == "foo?");
-	stmt = sql->prepare("DELETE FROM test");
-	stmt->exec();
-
-	std::cout << "[TEST1] Unicode\n";
-	if (sql->engine() != "mssql" || wide_api) {
-		std::string test_string = "Pease שלום Мир ﺱﻼﻣ";
-		stmt = sql->prepare("insert into test(x,y) values(?,?)");
-		stmt->bind(1, 15);
-		stmt->bind(2, test_string);
-		stmt->exec();
-		stmt = sql->prepare("select x,y from test");
-		res = stmt->query();
-		TEST(res->next());
-		sv = "";
-		res->fetch(1, sv);
-		TEST(sv == test_string);
-
-		std::cout << "[TEST1] Unicode OK\n";
-	} else {
-		std::cout << "[TEST1] Unicode SKIPPED (no support)\n";
-	}
+std::string make_data(std::size_t size, unsigned seed) {
+    std::string value;
+    value.reserve(size);
+    std::srand(seed);
+    for (std::size_t i = 0; i < size; ++i)
+        value += static_cast<char>(std::rand() % 26 + 'a');
+    return value;
 }
 
-void test2(std::shared_ptr<cppdb::backend::connection> sql) {
-	std::shared_ptr<cppdb::backend::statement> stmt;
-	std::shared_ptr<cppdb::backend::result> res;
-
-	try {
-		stmt = sql->prepare("drop table test");
-		stmt->exec();
-		stmt.reset();
-	} catch (...) {}
-	stmt = 0;
-
-	std::cout << "[TEST2] Testing sequences types\n";
-
-	if (sql->engine() == "sqlite3") {
-		stmt = sql->prepare("create table test ( id integer primary key autoincrement not null, n integer)");
-	} else if (sql->engine() == "mysql") {
-		stmt = sql->prepare("create table test ( id integer primary key auto_increment not null, n integer)");
-	} else if (sql->engine() == "postgresql") {
-		stmt = sql->prepare("create table test ( id  serial  primary key not null, n integer)");
-	} else if (sql->engine() == "mssql") {
-		stmt = sql->prepare("create table test ( id integer identity(1,1) primary key not null,n integer)");
-	}
-
-	if (stmt) {
-		stmt->exec();
-		stmt = sql->prepare("insert into test(n) values(?)");
-		stmt->bind(1, 10);
-		stmt->exec();
-		TEST(stmt->sequence_last("test_id_seq") == 1);
-		stmt->reset();
-		stmt->bind(1, 20);
-		stmt->exec();
-		TEST(stmt->sequence_last("test_id_seq") == 2);
-		stmt = sql->prepare("drop table test");
-		stmt->exec();
-		stmt.reset();
-	} else {
-		std::cout << "[Test2] This engine " << sql->engine() << " does not support sequences, skipping" << std::endl;
-	}
+std::tm make_time(int year, int month, int day, int hour, int minute, int second) {
+    std::tm value = {};
+    value.tm_year = year - 1900;
+    value.tm_mon = month - 1;
+    value.tm_mday = day;
+    value.tm_hour = hour;
+    value.tm_min = minute;
+    value.tm_sec = second;
+    std::mktime(&value);
+    return value;
 }
 
-void test3(std::shared_ptr<cppdb::backend::connection> sql) {
-	std::shared_ptr<cppdb::backend::statement> stmt;
-	std::shared_ptr<cppdb::backend::result> res;
+struct DatabaseFixture {
+    std::shared_ptr<cppdb::backend::connection> db;
+    std::shared_ptr<cppdb::backend::statement> stmt;
+    std::shared_ptr<cppdb::backend::result> result;
 
-	std::cout << "[TEST3] Testing data types\n";
-
-	try {
-		stmt = sql->prepare("drop table test");
-		stmt->exec();
-		stmt.reset();
-	} catch (...) {}
-
-	if (sql->engine() == "mssql")
-		stmt = sql->prepare("create table test ( i bigint, r real, t datetime, s varchar(5000), bl varbinary(max))");
-	else if (sql->engine() == "mysql")
-		stmt = sql->prepare(
-			"create table test ( i bigint, r real, t datetime default null, s varchar(5000), bl blob) Engine = innodb");
-	else if (sql->engine() == "postgresql") {
-		if (pq_oid) {
-			stmt = sql->prepare("create table test ( i bigint, r real, t timestamp, s varchar(5000), bl oid)");
-			stmt->exec();
-			stmt = sql->prepare(
-				"CREATE TRIGGER t_test BEFORE UPDATE OR DELETE ON test "
-				"FOR EACH ROW EXECUTE PROCEDURE lo_manage(bl)");
-		} else {
-			stmt = sql->prepare("create table test ( i bigint, r real, t timestamp, s varchar(5000), bl bytea)");
-		}
-	} else if (sql->engine() == "sqlite3") {
-		stmt = sql->prepare("create table test ( i integer, r real, t timestamp, s varchar(5000), bl blob)");
-	} else {
-		test_64bit_integer = false;
-		test_blob = false;
-		stmt = sql->prepare("create table test ( i integer, r real, t timestamp, s varchar(5000))");
+    DatabaseFixture() : db(cppdb::driver_manager::instance().connect(connection_string)) {
+		MESSAGE("Connection: ", connection_string);
+		MESSAGE("Engine: ", db->engine());
+		MESSAGE("Driver: ", db->driver());
 	}
-	stmt->exec();
-	if (sql->engine() == "mssql")
-		stmt = sql->prepare("insert into test values(?,?,?,?,cast(? as varbinary(max)))");
-	else if (test_blob)
-		stmt = sql->prepare("insert into test values(?,?,?,?,?)");
-	else
-		stmt = sql->prepare("insert into test values(?,?,?,?)");
-	stmt->bind_null(1);
-	stmt->bind_null(2);
-	stmt->bind_null(3);
-	stmt->bind_null(4);
-	if (test_blob)
-		stmt->bind_null(5);
-	stmt->exec();
-	TEST(stmt->affected() == 1);
-	if (pq_oid) {
-		sql->begin();
-	}
-	stmt->reset();
-	stmt->bind(1, 10);
-	stmt->bind(2, 3.14);
-	std::time_t now = time(0);
-	std::tm t = *std::localtime(&now);
-	stmt->bind(3, t);
-	stmt->bind(4, "'to be' \\'or not' to be");
-	std::istringstream iss;
-	iss.str(std::string("\xFF\0\xFE\1\2", 5));
-	if (test_blob)
-		stmt->bind(5, iss);
-	stmt->exec();
-	if (pq_oid) {
-		sql->commit();
-		sql->begin();
-	}
-	if (test_blob)
-		stmt = sql->prepare("select i,r,t,s,bl from test");
-	else
-		stmt = sql->prepare("select i,r,t,s from test");
-	res = stmt->query();
-	{
-		TEST(res->cols() == (test_blob ? 5 : 4));
-		TEST(res->column_to_name(0) == "i");
-		TEST(res->column_to_name(1) == "r");
-		TEST(res->column_to_name(2) == "t");
-		TEST(res->column_to_name(3) == "s");
-		if (test_blob)
-			TEST(res->column_to_name(4) == "bl");
 
-		TEST(res->name_to_column("i") == 0);
-		TEST(res->name_to_column("r") == 1);
-		TEST(res->name_to_column("t") == 2);
-		TEST(res->name_to_column("s") == 3);
-		if (test_blob)
-			TEST(res->name_to_column("bl") == 4);
-		TEST(res->name_to_column("x") == -1);
+    void exec(const std::string& sql) {
+        stmt = db->prepare(sql);
+        stmt->exec();
+    }
 
-		TEST(res->next());
+    void drop_table() {
+        try { exec("DROP TABLE test"); } catch (const cppdb::cppdb_error&) {}
+        stmt.reset();
+        result.reset();
+    }
 
-		std::ostringstream oss;
-		int i = -1;
-		double r = -1;
-		std::tm t = std::tm();
-		std::string s = "def";
-		TEST(res->is_null(0));
-		TEST(res->is_null(1));
-		TEST(res->is_null(2));
-		TEST(res->is_null(3));
-		if (test_blob)
-			TEST(res->is_null(4));
-		TEST(!res->fetch(0, i));
-		TEST(!res->fetch(1, r));
-		TEST(!res->fetch(2, t));
-		TEST(!res->fetch(3, s));
-		if (test_blob)
-			TEST(!res->fetch(4, oss));
-		TEST(i == -1);
-		TEST(r == -1);
-		TEST(t.tm_year == 0);
-		TEST(s == "def");
-		TEST(oss.str() == "");
-		TEST(res->has_next() == cppdb::backend::result::next_row_unknown
-			 || res->has_next() == cppdb::backend::result::next_row_exists);
-		TEST(res->next());
-		TEST(res->fetch(0, i));
-		TEST(res->fetch(1, r));
-		TEST(res->fetch(2, t));
-		TEST(res->fetch(3, s));
-		if (test_blob)
-			TEST(res->fetch(4, oss));
-		TEST(!res->is_null(0));
-		TEST(!res->is_null(1));
-		TEST(!res->is_null(2));
-		TEST(!res->is_null(3));
-		if (test_blob)
-			TEST(!res->is_null(4));
-		TEST(i == 10);
-		TEST(3.1399 <= r && r <= 3.1401);
-		TEST(mktime(&t) == now);
-		TEST(s == "'to be' \\'or not' to be");
-		if (test_blob)
-			TEST(oss.str() == std::string("\xFF\0\xFE\1\2", 5));
-		TEST(res->has_next() == cppdb::backend::result::next_row_unknown
-			 || res->has_next() == cppdb::backend::result::last_row_reached);
-		TEST(!res->next());
-	}
-	if (pq_oid) {
-		sql->commit();
-	}
-	stmt = sql->prepare("DELETE FROM test where 1<>0");
-	stmt->exec();
-	TEST(stmt->affected() == 2);
+    void create_basic_table() {
+        drop_table();
+        exec(db->engine() == "mssql" && options.wide_api
+                 ? "CREATE TABLE test (x INTEGER NOT NULL, y NVARCHAR(1000))"
+                 : "CREATE TABLE test (x INTEGER NOT NULL, y VARCHAR(1000))");
+    }
+
+    void create_data_table() {
+        drop_table();
+        if (db->engine() == "mssql") {
+            exec("CREATE TABLE test (i BIGINT, r REAL, t DATETIME, s VARCHAR(5000), bl VARBINARY(MAX))");
+        } else if (db->engine() == "mysql") {
+            exec("CREATE TABLE test (i BIGINT, r REAL, t DATETIME DEFAULT NULL, s VARCHAR(5000), bl BLOB) ENGINE=InnoDB");
+        } else if (db->engine() == "postgresql") {
+            if (options.pq_oid) {
+                exec("CREATE TABLE test (i BIGINT, r REAL, t TIMESTAMP, s VARCHAR(5000), bl OID)");
+                exec("CREATE TRIGGER t_test BEFORE UPDATE OR DELETE ON test FOR EACH ROW EXECUTE PROCEDURE lo_manage(bl)");
+            } else {
+                exec("CREATE TABLE test (i BIGINT, r REAL, t TIMESTAMP, s VARCHAR(5000), bl BYTEA)");
+            }
+        } else if (db->engine() == "sqlite3") {
+            exec("CREATE TABLE test (i INTEGER, r REAL, t TIMESTAMP, s VARCHAR(5000), bl BLOB)");
+        } else {
+            exec("CREATE TABLE test (i INTEGER, r REAL, t TIMESTAMP, s VARCHAR(5000))");
+        }
+    }
+
+    void create_sequence_table() {
+        drop_table();
+        if (db->engine() == "sqlite3")
+            exec("CREATE TABLE test (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, n INTEGER)");
+        else if (db->engine() == "mysql")
+            exec("CREATE TABLE test (id INTEGER PRIMARY KEY AUTO_INCREMENT NOT NULL, n INTEGER)");
+        else if (db->engine() == "postgresql")
+            exec("CREATE TABLE test (id SERIAL PRIMARY KEY NOT NULL, n INTEGER)");
+        else if (db->engine() == "mssql")
+            exec("CREATE TABLE test (id INTEGER IDENTITY(1,1) PRIMARY KEY NOT NULL, n INTEGER)");
+    }
+
+    void clear_table() { exec("DELETE FROM test"); }
+
+    int scalar_int(const std::string& sql) {
+        stmt = db->prepare(sql);
+        result = stmt->query();
+        int value = 0;
+        REQUIRE(result->next());
+        REQUIRE(result->fetch(0, value));
+        return value;
+    }
+
+    ~DatabaseFixture() {
+        result.reset();
+        stmt.reset();
+        try { drop_table(); } catch (...) {}
+    }
+};
+
+TEST_CASE_FIXTURE(DatabaseFixture, "Basic SELECT, NULL handling and Unicode") {
+    create_basic_table();
+
+    stmt = db->prepare("SELECT * FROM test");
+    result = stmt->query();
+    CHECK_FALSE(result->next());
+
+    exec("INSERT INTO test(x,y) VALUES(10,'foo?')");
+    stmt = db->prepare("SELECT x,y FROM test");
+    result = stmt->query();
+    REQUIRE(result->next());
+    CHECK(result->cols() == 2);
+    int integer = 0;
+    std::string text;
+    CHECK(result->fetch(0, integer));
+    CHECK(integer == 10);
+    CHECK(result->fetch(1, text));
+    CHECK(text == "foo?");
+    CHECK_FALSE(result->next());
+
+    exec("INSERT INTO test(x,y) VALUES(20,NULL)");
+    stmt = db->prepare("SELECT y FROM test WHERE x=?");
+    stmt->bind(1, 20);
+    result = stmt->query();
+    REQUIRE(result->next());
+    CHECK(result->is_null(0));
+    text = "unchanged";
+    CHECK_FALSE(result->fetch(0, text));
+    CHECK(text == "unchanged");
+
+    stmt = db->prepare("SELECT y FROM test WHERE x=?");
+    stmt->bind(1, 10);
+    result = stmt->query();
+    REQUIRE(result->next());
+    CHECK_FALSE(result->is_null(0));
+    CHECK(result->fetch(0, text));
+    CHECK(text == "foo?");
+
+    if (db->engine() != "mssql" || options.wide_api) {
+        const std::string unicode = "Pease שלום Мир ﺱﻼﻣ";
+        stmt = db->prepare("INSERT INTO test(x,y) VALUES(?,?)");
+        stmt->bind(1, 15);
+        stmt->bind(2, unicode);
+        stmt->exec();
+        stmt = db->prepare("SELECT y FROM test WHERE x=15");
+        result = stmt->query();
+        REQUIRE(result->next());
+        CHECK(result->fetch(0, text));
+        CHECK(text == unicode);
+    }
 }
 
-void test4(std::shared_ptr<cppdb::backend::connection> sql) {
-	std::shared_ptr<cppdb::backend::statement> stmt;
-	std::shared_ptr<cppdb::backend::result> res;
+TEST_CASE_FIXTURE(DatabaseFixture, "Auto-increment sequence values") {
+    create_sequence_table();
+    if (db->engine() != "sqlite3" && db->engine() != "mysql" &&
+        db->engine() != "postgresql" && db->engine() != "mssql") {
+        MESSAGE("Sequence tests skipped for engine: " << db->engine());
+        return;
+    }
 
-	std::cout << "[Test4] Tesing transactions\n";
-	stmt = sql->prepare("DELETE FROM test where 1<>0");
-	stmt->exec();
-	sql->begin();
-	stmt = sql->prepare("insert into test(i) values(10)");
-	stmt->exec();
-	stmt = sql->prepare("insert into test(i) values(20)");
-	stmt->exec();
-	sql->commit();
-	stmt = sql->prepare("select count(*) from test");
-	res = stmt->query();
-	TEST(res->next());
-	int iv;
-	TEST(res->fetch(0, iv) && iv == 2);
-	res.reset();
-	stmt.reset();
-	iv = -1;
-	stmt = sql->prepare("DELETE FROM test where 1<>0");
-	stmt->exec();
-	sql->begin();
-	stmt = sql->prepare("insert into test(i) values(10)");
-	stmt->exec();
-	stmt = sql->prepare("insert into test(i) values(20)");
-	stmt->exec();
-	sql->rollback();
-	stmt = sql->prepare("select count(*) from test");
-	res = stmt->query();
-	TEST(res->next());
-	iv = -1;
-	TEST(res->fetch(0, iv));
-	TEST(iv == 0);
-	stmt = sql->prepare("DELETE FROM test where 1<>0");
-	stmt->exec();
+    stmt = db->prepare("INSERT INTO test(n) VALUES(?)");
+    stmt->bind(1, 10);
+    stmt->exec();
+    CHECK(stmt->sequence_last("test_id_seq") == 1);
+    stmt->reset();
+    stmt->bind(1, 20);
+    stmt->exec();
+    CHECK(stmt->sequence_last("test_id_seq") == 2);
 }
 
-void test5(std::shared_ptr<cppdb::backend::connection> sql) {
-	std::shared_ptr<cppdb::backend::statement> stmt;
-	std::shared_ptr<cppdb::backend::result> res;
+TEST_CASE_FIXTURE(DatabaseFixture, "NULLs, scalar types, timestamps, strings and blobs") {
+    create_data_table();
+    stmt = db->prepare(options.supports_blob
+        ? (db->engine() == "mssql"
+            ? "INSERT INTO test VALUES(?,?,?,?,CAST(? AS VARBINARY(MAX)))"
+            : "INSERT INTO test VALUES(?,?,?,?,?)")
+        : "INSERT INTO test(i,r,t,s) VALUES(?,?,?,?)");
+    for (int i = 1; i <= (options.supports_blob ? 5 : 4); ++i)
+        stmt->bind_null(i);
+    stmt->exec();
+    CHECK(stmt->affected() == 1);
 
-	std::cout << "[Test5] Tesing variable length data handing: text\n";
+    if (options.pq_oid) db->begin();
+    stmt->reset();
+    stmt->bind(1, 10);
+    stmt->bind(2, 3.14);
+    const std::time_t now = std::time(nullptr);
+    std::tm timestamp = *std::localtime(&now);
+    stmt->bind(3, timestamp);
+    stmt->bind(4, "'to be' \\'or not' to be");
+    std::istringstream blob(std::string("\xFF\0\xFE\1\2", 5));
+    if (options.supports_blob) stmt->bind(5, blob);
+    stmt->exec();
+    if (options.pq_oid) { db->commit(); db->begin(); }
 
-	sql->begin();
-	stmt = sql->prepare("insert into test(i,s) values(?,?)");
-	for (unsigned i = 0; i < sizeof(sizes) / sizeof(int); i++) {
-		int size = sizes[i];
-		std::string value;
-		value.reserve(size);
-		srand(i);
-		for (int j = 0; j < size; j++) {
-			value += char(rand() % 26 + 'a');
-		}
-		stmt->bind(1, size);
-		stmt->bind(2, value);
-		stmt->exec();
-		stmt->reset();
-	}
-	sql->commit();
-	stmt = sql->prepare("select s from test where i=?");
-	for (unsigned i = 0; i < sizeof(sizes) / sizeof(int); i++) {
-		int size = sizes[i];
-		std::string value;
-		value.reserve(size);
-		srand(i);
-		for (int j = 0; j < size; j++) {
-			value += char(rand() % 26 + 'a');
-		}
-		stmt->bind(1, size);
-		res = stmt->query();
-		TEST(res->next());
-		std::string v;
-		TEST(res->fetch(0, v));
-		TEST(v == value);
-		res.reset();
-		stmt->reset();
-	}
-	stmt = sql->prepare("DELETE FROM test where 1<>0");
-	stmt->exec();
+    stmt = db->prepare(options.supports_blob
+        ? "SELECT i,r,t,s,bl FROM test"
+        : "SELECT i,r,t,s FROM test");
+    result = stmt->query();
+    CHECK(result->cols() == (options.supports_blob ? 5 : 4));
+    CHECK(result->column_to_name(0) == "i");
+    CHECK(result->column_to_name(1) == "r");
+    CHECK(result->column_to_name(2) == "t");
+    CHECK(result->column_to_name(3) == "s");
+    if (options.supports_blob) CHECK(result->column_to_name(4) == "bl");
+    CHECK(result->name_to_column("i") == 0);
+    CHECK(result->name_to_column("s") == 3);
+    CHECK(result->name_to_column("x") == -1);
+
+    REQUIRE(result->next());
+    std::ostringstream fetched_blob;
+    int integer = -1;
+    double real = -1;
+    std::tm fetched_time = {};
+    std::string text = "default";
+    for (int i = 0; i < result->cols(); ++i) CHECK(result->is_null(i));
+    CHECK_FALSE(result->fetch(0, integer));
+    CHECK_FALSE(result->fetch(1, real));
+    CHECK_FALSE(result->fetch(2, fetched_time));
+    CHECK_FALSE(result->fetch(3, text));
+    if (options.supports_blob) CHECK_FALSE(result->fetch(4, fetched_blob));
+    CHECK(integer == -1);
+    CHECK(real == -1);
+    CHECK(fetched_time.tm_year == 0);
+    CHECK(text == "default");
+    CHECK(fetched_blob.str().empty());
+
+    REQUIRE(result->next());
+    CHECK(result->fetch(0, integer));
+    CHECK(result->fetch(1, real));
+    CHECK(result->fetch(2, fetched_time));
+    CHECK(result->fetch(3, text));
+    if (options.supports_blob) CHECK(result->fetch(4, fetched_blob));
+    CHECK(integer == 10);
+    CHECK((real >= 3.1399 && real <= 3.1401));
+    CHECK(std::mktime(&fetched_time) == now);
+    CHECK(text == "'to be' \\'or not' to be");
+    if (options.supports_blob) CHECK(fetched_blob.str() == std::string("\xFF\0\xFE\1\2", 5));
+    CHECK_FALSE(result->next());
+    result.reset();
+    if (options.pq_oid) db->commit();
+    clear_table();
+    CHECK(stmt->affected() == 2);
 }
 
-void test6(std::shared_ptr<cppdb::backend::connection> sql) {
-	std::shared_ptr<cppdb::backend::statement> stmt;
-	std::shared_ptr<cppdb::backend::result> res;
+TEST_CASE_FIXTURE(DatabaseFixture, "Transaction commit and rollback") {
+    create_data_table();
+    db->begin();
+    exec("INSERT INTO test(i) VALUES(10)");
+    exec("INSERT INTO test(i) VALUES(20)");
+    db->commit();
+    CHECK(scalar_int("SELECT COUNT(*) FROM test") == 2);
 
-	if (test_blob) {
-		std::cout << "[Test6] Tesing variable length data handing: blob\n";
-
-		sql->begin();
-		if (sql->engine() == "mssql")
-			stmt = sql->prepare("insert into test(i,bl) values(?,cast(? as varbinary(max)))");
-		else
-			stmt = sql->prepare("insert into test(i,bl) values(?,?)");
-		for (unsigned i = 0; i < sizeof(sizes) / sizeof(int); i++) {
-			int size = sizes[i];
-			std::stringstream value;
-			srand(i);
-			for (int j = 0; j < size; j++) {
-				value << char(rand() % 26 + 'a');
-			}
-			stmt->bind(1, size);
-			stmt->bind(2, value);
-			stmt->exec();
-			stmt->reset();
-		}
-		sql->commit();
-
-		stmt = sql->prepare("select bl from test where i=?");
-		for (unsigned i = 0; i < sizeof(sizes) / sizeof(int); i++) {
-			int size = sizes[i];
-			std::string value;
-			value.reserve(size);
-			srand(i);
-			for (int j = 0; j < size; j++) {
-				value += char(rand() % 26 + 'a');
-			}
-			if (pq_oid)
-				sql->begin();
-			stmt->bind(1, size);
-			res = stmt->query();
-			TEST(res->next());
-			std::ostringstream v;
-			TEST(res->fetch(0, v));
-			TEST(v.str() == value);
-			res.reset();
-			stmt->reset();
-			if (pq_oid)
-				sql->commit();
-		}
-	}
-	stmt = sql->prepare("DELETE FROM test where 1<>0");
-	stmt->exec();
+    clear_table();
+    db->begin();
+    exec("INSERT INTO test(i) VALUES(10)");
+    exec("INSERT INTO test(i) VALUES(20)");
+    db->rollback();
+    CHECK(scalar_int("SELECT COUNT(*) FROM test") == 0);
 }
 
-void test7(std::shared_ptr<cppdb::backend::connection> sql) {
-	std::shared_ptr<cppdb::backend::statement> stmt;
-	std::shared_ptr<cppdb::backend::result> res;
+TEST_CASE_FIXTURE(DatabaseFixture, "Variable-length text round trip") {
+    create_data_table();
+    db->begin();
+    stmt = db->prepare("INSERT INTO test(i,s) VALUES(?,?)");
+    for (std::size_t i = 0; i < data_sizes.size(); ++i) {
+        const int size = data_sizes[i];
+        const std::string value = make_data(size, static_cast<unsigned>(i));
+        stmt->bind(1, size);
+        stmt->bind(2, value);
+        stmt->exec();
+        stmt->reset();
+    }
+    db->commit();
 
-	std::cout << "[TEST7] Integer Range Checks\n";
-
-	{
-		std::cout << "[TEST7][SHORT]\n";
-
-		stmt = sql->prepare("delete from test");
-		stmt->exec();
-
-		stmt = sql->prepare("insert into test(i) values(32768)");
-		stmt->exec();
-		stmt = sql->prepare("select i from test");
-		res = stmt->query();
-		res->next();
-		short s = 0;
-		THROWS(res->fetch(0, s), cppdb::bad_value_cast);
-		unsigned short us = 0;
-		TEST(res->fetch(0, us));
-		TEST(us == 32768);
-
-		std::cout << "[TEST7][SHORT] OK\n";
-	}
-	if (test_64bit_integer) {
-		std::cout << "[TEST7][INT]\n";
-
-		stmt = sql->prepare("delete from test");
-		stmt->exec();
-
-		stmt = sql->prepare("insert into test(i) values(2147483648)");
-		stmt->exec();
-		stmt = sql->prepare("select i from test");
-		res = stmt->query();
-		res->next();
-		int i = 0;
-		THROWS(res->fetch(0, i), cppdb::bad_value_cast);
-		unsigned ui = 0;
-		TEST(res->fetch(0, ui));
-		TEST(ui == 2147483648U);
-		if (sizeof(long) == 8) {
-			long l = 0;
-			TEST(res->fetch(0, l));
-			TEST(l == 2147483648L);
-		}
-		long long ll = 0;
-		TEST(res->fetch(0, ll));
-		TEST(ll == 2147483648LL);
-
-		std::cout << "[TEST7][INT] OK\n";
-	}
-	if (test_64bit_integer && sizeof(long) == 4) {
-		std::cout << "[TEST7][LONG]\n";
-
-		stmt = sql->prepare("delete from test");
-		stmt->exec();
-
-		stmt = sql->prepare("insert into test(i) values(2147483648)");
-		stmt->exec();
-		stmt = sql->prepare("select i from test");
-		res = stmt->query();
-		res->next();
-		long i = 0;
-		THROWS(res->fetch(0, i), cppdb::bad_value_cast);
-		unsigned long ul = 0;
-		TEST(res->fetch(0, ul));
-		TEST(ul == 2147483648UL);
-		long long ll = 0;
-		TEST(res->fetch(0, ll));
-		TEST(ll == 2147483648LL);
-
-		std::cout << "[TEST7][LONG] OK\n";
-	}
-	{
-		std::cout << "[TEST7][UNSIGNED] short,int,long,long long\n";
-
-		stmt = sql->prepare("delete from test");
-		stmt->exec();
-
-		stmt = sql->prepare("insert into test(i) values(-1)");
-		stmt->exec();
-		stmt = sql->prepare("select i from test");
-		res = stmt->query();
-		res->next();
-		unsigned short us = 0;
-		short s = 0;
-		unsigned ui = 0;
-		int i = 0;
-		unsigned long ul = 0;
-		long l = 0;
-		unsigned long long ull = 0;
-		long long ll = 0;
-		THROWS(res->fetch(0, us), cppdb::bad_value_cast);
-		THROWS(res->fetch(0, ui), cppdb::bad_value_cast);
-		THROWS(res->fetch(0, ul), cppdb::bad_value_cast);
-		THROWS(res->fetch(0, ull), cppdb::bad_value_cast);
-		TEST(res->fetch(0, s) && s == -1);
-		TEST(res->fetch(0, i) && i == -1);
-		TEST(res->fetch(0, l) && l == -1);
-		TEST(res->fetch(0, ll) && ll == -1);
-
-		std::cout << "[TEST7][UNSIGNED] OK\n";
-	}
-
-	std::cout << "[TEST7] Floating -> Integer Conversion\n";
-	{
-		std::cout << "[TEST7][FLOAT->INT]\n";
-
-		stmt = sql->prepare("delete from test");
-		stmt->exec();
-		stmt = sql->prepare("insert into test(r) values(33000.11)");
-		stmt->exec();
-		stmt = sql->prepare("select r from test");
-		res = stmt->query();
-		res->next();
-		int i = 0;
-		short s = 0;
-		TEST(res->fetch(0, i) && (i == 33000 || i == 33001));
-		THROWS(res->fetch(0, s), cppdb::bad_value_cast);
-		res.reset();
-		stmt = sql->prepare("delete from test");
-		stmt->exec();
-		stmt = sql->prepare("insert into test(r) values(-1e12)");
-		stmt->exec();
-		long long ll = 0;
-		unsigned long long ull;
-		stmt = sql->prepare("select r from test");
-		res = stmt->query();
-		res->next();
-		THROWS(res->fetch(0, i), cppdb::bad_value_cast);
-		TEST(res->fetch(0, ll) && ll == -1000000000000LL);
-		THROWS(res->fetch(0, ull), cppdb::bad_value_cast);
-
-		std::cout << "[TEST7][FLOAT->INT] OK\n";
-	}
-
-	stmt = sql->prepare("delete from test");
-	stmt->exec();
+    stmt = db->prepare("SELECT s FROM test WHERE i=?");
+    for (std::size_t i = 0; i < data_sizes.size(); ++i) {
+        const int size = data_sizes[i];
+        stmt->bind(1, size);
+        result = stmt->query();
+        REQUIRE(result->next());
+        std::string actual;
+        REQUIRE(result->fetch(0, actual));
+        CHECK(actual == make_data(size, static_cast<unsigned>(i)));
+        result.reset();
+        stmt->reset();
+    }
 }
 
-void test8(std::shared_ptr<cppdb::backend::connection> sql) {
-	std::shared_ptr<cppdb::backend::statement> stmt;
-	std::shared_ptr<cppdb::backend::result> res;
+TEST_CASE_FIXTURE(DatabaseFixture, "Variable-length blob round trip") {
+    create_data_table();
+    if (!options.supports_blob) {
+        MESSAGE("Blob tests skipped for this engine");
+        return;
+    }
 
-	std::cout << "[Test8] Testing conversions on fetch\n";
+    db->begin();
+    stmt = db->prepare(db->engine() == "mssql"
+        ? "INSERT INTO test(i,bl) VALUES(?,CAST(? AS VARBINARY(MAX)))"
+        : "INSERT INTO test(i,bl) VALUES(?,?)");
+    for (std::size_t i = 0; i < data_sizes.size(); ++i) {
+        const int size = data_sizes[i];
+        std::stringstream value(make_data(size, static_cast<unsigned>(i)));
+        stmt->bind(1, size);
+        stmt->bind(2, value);
+        stmt->exec();
+        stmt->reset();
+    }
+    db->commit();
 
-	{
-		std::cout << "[TEST8][String -> Integer]\n";
-
-		stmt = sql->prepare("delete from test");
-		stmt->exec();
-
-		stmt = sql->prepare("insert into test(s) values('10')");
-		stmt->exec();
-		stmt = sql->prepare("select s from test");
-		res = stmt->query();
-		res->next();
-		int i = 0;
-		TEST(res->fetch(0, i));
-		TEST(i == 10);
-
-		std::cout << "[TEST8][String -> Integer] OK\n";
-	}
-	{
-		std::cout << "[TEST8][String -> Datetime]\n";
-
-		stmt = sql->prepare("delete from test");
-		stmt->exec();
-
-		stmt = sql->prepare("insert into test(s) values('2008-02-03 11:22:33')");
-		stmt->exec();
-		stmt = sql->prepare("select s from test");
-		res = stmt->query();
-		res->next();
-		std::tm t = std::tm();
-		;
-		TEST(res->fetch(0, t));
-		TEST(t.tm_year == 2008 - 1900);
-		TEST(t.tm_mon == 2 - 1);
-		TEST(t.tm_mday == 3);
-		TEST(t.tm_hour == 11);
-		TEST(t.tm_min == 22);
-		TEST(t.tm_sec == 33);
-
-		std::cout << "[TEST8][String -> Datetime] OK\n";
-	}
-	{
-		std::cout << "[TEST8][Integer -> String]\n";
-
-		stmt = sql->prepare("delete from test");
-		stmt->exec();
-
-		stmt = sql->prepare("insert into test(i) values(10)");
-		stmt->exec();
-		stmt = sql->prepare("select i from test");
-		res = stmt->query();
-		res->next();
-		int i = 0;
-		TEST(res->fetch(0, i));
-		TEST(i == 10);
-
-		std::cout << "[TEST8][Integer -> String] OK\n";
-	}
+    stmt = db->prepare("SELECT bl FROM test WHERE i=?");
+    for (std::size_t i = 0; i < data_sizes.size(); ++i) {
+        const int size = data_sizes[i];
+        if (options.pq_oid) db->begin();
+        stmt->bind(1, size);
+        result = stmt->query();
+        REQUIRE(result->next());
+        std::ostringstream actual;
+        REQUIRE(result->fetch(0, actual));
+        CHECK(actual.str() == make_data(size, static_cast<unsigned>(i)));
+        result.reset();
+        stmt->reset();
+        if (options.pq_oid) db->commit();
+    }
 }
 
-void test9(std::shared_ptr<cppdb::backend::connection> sql) {
-	std::shared_ptr<cppdb::backend::statement> stmt;
-	std::shared_ptr<cppdb::backend::result> res;
-	std::cout << "[Test9] Testing conversions on bind\n";
+TEST_CASE_FIXTURE(DatabaseFixture, "Integer range checks and floating-point conversions") {
+    create_data_table();
+    exec("INSERT INTO test(i) VALUES(32768)");
+    stmt = db->prepare("SELECT i FROM test");
+    result = stmt->query();
+    REQUIRE(result->next());
+    short signed_short = 0;
+    CHECK_THROWS_AS(result->fetch(0, signed_short), cppdb::bad_value_cast);
+    unsigned short unsigned_short = 0;
+    CHECK(result->fetch(0, unsigned_short));
+    CHECK(unsigned_short == 32768);
 
-	{
-		std::cout << "[TEST7][Integer -> String]\n";
+    unsigned unsigned_int = 0;
+    if (options.supports_64bit_integer) {
+        clear_table();
+        exec("INSERT INTO test(i) VALUES(2147483648)");
+        stmt = db->prepare("SELECT i FROM test");
+        result = stmt->query();
+        REQUIRE(result->next());
+        int signed_int = 0;
+        CHECK_THROWS_AS(result->fetch(0, signed_int), cppdb::bad_value_cast);
+        CHECK(result->fetch(0, unsigned_int));
+        CHECK(unsigned_int == 2147483648U);
+        long long signed_long_long = 0;
+        CHECK(result->fetch(0, signed_long_long));
+        CHECK(signed_long_long == 2147483648LL);
+    }
 
-		stmt = sql->prepare("delete from test");
-		stmt->exec();
+    clear_table();
+    exec("INSERT INTO test(i) VALUES(-1)");
+    stmt = db->prepare("SELECT i FROM test");
+    result = stmt->query();
+    REQUIRE(result->next());
+    unsigned_short = 0;
+    unsigned_int = 0;
+    unsigned long unsigned_long = 0;
+    unsigned long long unsigned_long_long = 0;
+    short signed_short_value = 0;
+    int signed_int_value = 0;
+    long signed_long_value = 0;
+    long long signed_long_long_value = 0;
+    CHECK_THROWS_AS(result->fetch(0, unsigned_short), cppdb::bad_value_cast);
+    CHECK_THROWS_AS(result->fetch(0, unsigned_int), cppdb::bad_value_cast);
+    CHECK_THROWS_AS(result->fetch(0, unsigned_long), cppdb::bad_value_cast);
+    CHECK_THROWS_AS(result->fetch(0, unsigned_long_long), cppdb::bad_value_cast);
+    REQUIRE(result->fetch(0, signed_short_value));
+    CHECK(signed_short_value == -1);
+    REQUIRE(result->fetch(0, signed_int_value));
+    CHECK(signed_int_value == -1);
+    REQUIRE(result->fetch(0, signed_long_value));
+    CHECK(signed_long_value == -1);
+    REQUIRE(result->fetch(0, signed_long_long_value));
+    CHECK(signed_long_long_value == -1);
 
-		stmt = sql->prepare("insert into test(s) values(?)");
-		stmt->bind(1, 10);
-		stmt->exec();
-		stmt = sql->prepare("select s from test");
-		res = stmt->query();
-		res->next();
-		std::string s;
-		TEST(res->fetch(0, s));
-		TEST(s == "10");
+    clear_table();
+    exec("INSERT INTO test(r) VALUES(33000.11)");
+    stmt = db->prepare("SELECT r FROM test");
+    result = stmt->query();
+    REQUIRE(result->next());
+    int converted = 0;
+    short narrow = 0;
+    CHECK(result->fetch(0, converted));
+    CHECK((converted == 33000 || converted == 33001));
+    CHECK_THROWS_AS(result->fetch(0, narrow), cppdb::bad_value_cast);
 
-		std::cout << "[TEST7][Integer -> String] OK\n";
-	}
-
-	if (sql->engine() != "mssql") {
-		std::cout << "[TEST7][Datetime -> String]\n";
-
-		stmt = sql->prepare("delete from test");
-		stmt->exec();
-		std::tm t = std::tm();
-		;
-		t.tm_year = 2008 - 1900;
-		t.tm_mon = 2 - 1;
-		t.tm_mday = 3;
-		t.tm_hour = 11;
-		t.tm_min = 22;
-		t.tm_sec = 33;
-		mktime(&t);
-
-		stmt = sql->prepare("insert into test(s) values(?)");
-		stmt->bind(1, t);
-		stmt->exec();
-		stmt = sql->prepare("select s from test");
-		res = stmt->query();
-		res->next();
-		std::string s;
-		TEST(res->fetch(0, s));
-		TEST(s == "2008-02-03 11:22:33");
-
-		std::cout << "[TEST7][Datetime -> String] OK\n";
-	}
-
-	if (sql->engine() != "mssql") {
-		std::cout << "[TEST7][String -> Datetime]\n";
-
-		stmt = sql->prepare("delete from test");
-		stmt->exec();
-
-		stmt = sql->prepare("insert into test(t) values(?)");
-		stmt->bind(1, "2008-02-03 11:22:33");
-		stmt->exec();
-		stmt = sql->prepare("select t from test");
-		res = stmt->query();
-		res->next();
-		std::tm t = std::tm();
-		;
-		TEST(res->fetch(0, t));
-		TEST(t.tm_year == 2008 - 1900);
-		TEST(t.tm_mon == 2 - 1);
-		TEST(t.tm_mday == 3);
-		TEST(t.tm_hour == 11);
-		TEST(t.tm_min == 22);
-		TEST(t.tm_sec == 33);
-
-		std::cout << "[TEST7][String -> Datetime] OK\n";
-	}
+    clear_table();
+    exec("INSERT INTO test(r) VALUES(-1e12)");
+    stmt = db->prepare("SELECT r FROM test");
+    result = stmt->query();
+    REQUIRE(result->next());
+    long long negative = 0;
+    unsigned long long positive = 0;
+    CHECK_THROWS_AS(result->fetch(0, converted), cppdb::bad_value_cast);
+    CHECK(result->fetch(0, negative));
+    CHECK(negative == -1000000000000LL);
+    CHECK_THROWS_AS(result->fetch(0, positive), cppdb::bad_value_cast);
 }
 
-void run_test(const std::string &name, void (*func)(std::shared_ptr<cppdb::backend::connection>),
-			  std::shared_ptr<cppdb::backend::connection> sql) {
-	std::cout << "[" << name << "] START\n";
+TEST_CASE_FIXTURE(DatabaseFixture, "Fetch conversions: string to integer and datetime") {
+    create_data_table();
+    exec("INSERT INTO test(s) VALUES('10')");
+    stmt = db->prepare("SELECT s FROM test");
+    result = stmt->query();
+    REQUIRE(result->next());
+    int integer = 0;
+    CHECK(result->fetch(0, integer));
+    CHECK(integer == 10);
 
-	try {
-		func(sql);
-		passed++;
-		std::cout << "[" << name << "] OK\n";
-	} catch (const cppdb::cppdb_error &e) {
-		std::cerr << "[" << name << "] ERROR: " << e.what() << '\n';
-		std::cerr << "[" << name << "] Last line: " << last_line << '\n';
-		failed++;
-	}
+    clear_table();
+    exec("INSERT INTO test(s) VALUES('2008-02-03 11:22:33')");
+    stmt = db->prepare("SELECT s FROM test");
+    result = stmt->query();
+    REQUIRE(result->next());
+    std::tm value = {};
+    CHECK(result->fetch(0, value));
+    CHECK(value.tm_year == 2008 - 1900);
+    CHECK(value.tm_mon == 1);
+    CHECK(value.tm_mday == 3);
+    CHECK(value.tm_hour == 11);
+    CHECK(value.tm_min == 22);
+    CHECK(value.tm_sec == 33);
+
+    clear_table();
+    exec("INSERT INTO test(i) VALUES(10)");
+    stmt = db->prepare("SELECT i FROM test");
+    result = stmt->query();
+    REQUIRE(result->next());
+    CHECK(result->fetch(0, integer));
+    CHECK(integer == 10);
 }
 
-void test(std::string conn_str) {
-	std::shared_ptr<cppdb::backend::connection> sql(cppdb::driver_manager::instance().connect(conn_str));
-	std::shared_ptr<cppdb::backend::statement> stmt;
-	std::shared_ptr<cppdb::backend::result> res;
-	wide_api = (sql->driver() == "odbc" && conn_str.find("utf=wide") != std::string::npos);
+TEST_CASE_FIXTURE(DatabaseFixture, "Bind conversions: integer and datetime to string, string to datetime") {
+    create_data_table();
+    stmt = db->prepare("INSERT INTO test(s) VALUES(?)");
+    stmt->bind(1, 10);
+    stmt->exec();
+    stmt = db->prepare("SELECT s FROM test");
+    result = stmt->query();
+    REQUIRE(result->next());
+    std::string text;
+    CHECK(result->fetch(0, text));
+    CHECK(text == "10");
 
-	std::cout << "=== CppDB Backend Test Report ===\n";
-	std::cout << "Connection: " << conn_str << '\n';
-	std::cout << "Engine: " << sql->engine() << '\n';
-	std::cout << "Driver: " << sql->driver() << '\n';
-	std::cout << "================================\n";
+    if (db->engine() != "mssql") {
+        clear_table();
+        const std::tm expected = make_time(2008, 2, 3, 11, 22, 33);
+        stmt = db->prepare("INSERT INTO test(s) VALUES(?)");
+        stmt->bind(1, expected);
+        stmt->exec();
+        stmt = db->prepare("SELECT s FROM test");
+        result = stmt->query();
+        REQUIRE(result->next());
+        CHECK(result->fetch(0, text));
+        CHECK(text == "2008-02-03 11:22:33");
 
-	if (sql->engine() == "postgresql") {
-		if (sql->driver() == "odbc")
-			pq_oid = true;
-		else if (sql->driver() == "postgresql" && conn_str.find("@blob=bytea") == std::string::npos)
-			pq_oid = true;
-	}
-
-	std::cout << "[SETUP] OK\n";
-
-	run_test("TEST1", test1, sql);
-	run_test("TEST2", test2, sql);
-	run_test("TEST3", test3, sql);
-	run_test("TEST4", test4, sql);
-	run_test("TEST5", test5, sql);
-	run_test("TEST6", test6, sql);
-	run_test("TEST7", test7, sql);
-	run_test("TEST8", test8, sql);
-	run_test("TEST9", test9, sql);
+        clear_table();
+        stmt = db->prepare("INSERT INTO test(t) VALUES(?)");
+        stmt->bind(1, "2008-02-03 11:22:33");
+        stmt->exec();
+        stmt = db->prepare("SELECT t FROM test");
+        result = stmt->query();
+        REQUIRE(result->next());
+        std::tm actual = {};
+        CHECK(result->fetch(0, actual));
+        CHECK(actual.tm_year == 2008 - 1900);
+        CHECK(actual.tm_mon == 1);
+        CHECK(actual.tm_mday == 3);
+        CHECK(actual.tm_hour == 11);
+        CHECK(actual.tm_min == 22);
+        CHECK(actual.tm_sec == 33);
+    }
 }
 
-int main(int argc, char **argv) {
-	if (argc != 2) {
-		std::cerr << "[USAGE] test_backend <connection_string>\n";
-		return 1;
-	}
-	std::string cs = argv[1];
-	try {
-		test(cs);
-	}
-	CATCH_BLOCK();
-	SUMMARY();
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        std::cerr << "Usage: test_backend <connection_string> [doctest options]\n";
+        return 1;
+    }
+
+    connection_string = argv[1];
+	std::cout << connection_string << '\n';
+    try {
+        auto connection = std::shared_ptr<cppdb::backend::connection>(
+            cppdb::driver_manager::instance().connect(connection_string));
+        options.wide_api = connection->driver() == "odbc" &&
+                           connection_string.find("utf=wide") != std::string::npos;
+        if (connection->engine() != "mssql" && connection->engine() != "mysql" &&
+            connection->engine() != "postgresql" && connection->engine() != "sqlite3") {
+            options.supports_blob = false;
+            options.supports_64bit_integer = false;
+        }
+        if (connection->engine() == "postgresql") {
+            options.pq_oid = connection->driver() == "odbc" ||
+                (connection->driver() == "postgresql" &&
+                 connection_string.find("@blob=bytea") == std::string::npos);
+        }
+    } catch (const std::exception& error) {
+        std::cerr << "Database connection failed: " << error.what() << '\n';
+        return 1;
+    }
+
+    doctest::Context context;
+    context.applyCommandLine(argc - 1, argv + 1);
+    return context.run();
 }

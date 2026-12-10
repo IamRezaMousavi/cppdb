@@ -966,10 +966,10 @@ public:
 	std::string escape(const char * /*b*/, const char * /*e*/) override {
 		throw not_supported_by_backend("cppcms::odbc:: string escaping is not supported");
 	}
-	std::string driver() override {
+	std::string driver() const override {
 		return "odbc";
 	}
-	std::string engine() override {
+	std::string engine() const override {
 		return ci_.get("@engine", "unknown");
 	}
 

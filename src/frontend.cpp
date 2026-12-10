@@ -510,10 +510,10 @@ std::string session::escape(const char *s) {
 std::string session::escape(const std::string &s) {
 	return conn_->escape(s);
 }
-std::string session::driver() {
+std::string session::driver() const {
 	return conn_->driver();
 }
-std::string session::engine() {
+std::string session::engine() const {
 	return conn_->engine();
 }
 

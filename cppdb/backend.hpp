@@ -485,12 +485,12 @@ public:
 	///
 	/// Get the name of the driver, for example sqlite3, odbc
 	///
-	virtual std::string driver() = 0;
+	virtual std::string driver() const = 0;
 	///
 	/// Get the name of the SQL Server, for example sqlite3, mssql, oracle, differs from driver() when
 	/// the backend supports multiple databases like odbc backend.
 	///
-	virtual std::string engine() = 0;
+	virtual std::string engine() const = 0;
 
 	///
 	/// Clear statements cache

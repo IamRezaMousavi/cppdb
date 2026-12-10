@@ -1030,11 +1030,11 @@ public:
 	///
 	/// Get the driver name, as mysql, postgresql, odbc, sqlite3.
 	///
-	std::string driver();
+	std::string driver() const;
 	///
 	/// Get an SQL engine name, it may be not the same as driver name for multiple engine drivers like odbc.
 	///
-	std::string engine();
+	std::string engine() const;
 	///
 	/// Check if this session's connection can be recycled for reuse in a pool.
 	///
