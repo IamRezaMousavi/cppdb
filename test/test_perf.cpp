@@ -1,119 +1,124 @@
-#include <cppdb/drivers/mysql_backend.hpp>
 #include <cppdb/frontend.hpp>
+#include <cppdb/drivers/mysql_backend.hpp>
+#include <cppdb/drivers/odbc_backend.hpp>
+#include <cppdb/drivers/postgres_backend.hpp>
+#include <cppdb/drivers/sqlite3_backend.hpp>
 
-#include <stdlib.h>
-
+#include <chrono>
+#include <cstdlib>
+#include <exception>
+#include <iomanip>
 #include <iostream>
+#include <random>
+#include <stdexcept>
+#include <string>
 
-#if defined WIN32 || defined _WIN32 || defined __WIN32 || defined(__CYGWIN__)
+namespace {
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+const int record_count = 10000;
+const int query_count = record_count * 10;
+const char* const table_name = "test";
+const char* const test_value = "Hello World";
 
-class timer {
-public:
-	timer() {
-		QueryPerformanceFrequency(&freq_);
-	}
-	void start() {
-		QueryPerformanceCounter(&start_);
-	}
-	void stop() {
-		QueryPerformanceCounter(&stop_);
-	}
-	double diff() const {
-		return double(stop_.QuadPart - start_.QuadPart) / freq_.QuadPart;
-	}
+typedef std::chrono::steady_clock Clock;
 
-private:
-	LARGE_INTEGER freq_;
-	LARGE_INTEGER start_;
-	LARGE_INTEGER stop_;
-};
+void print_report(const cppdb::session& sql, const std::string& connection) {
+    std::cout << "===== CppDB Performance Test =====\n"
+              << "Connection: " << connection << '\n'
+              << "Engine: " << sql.engine() << '\n'
+              << "Records: " << record_count << '\n'
+              << "Iterations: " << query_count << '\n'
+              << "==================================\n";
+}
 
-#else
+void create_table(cppdb::session& sql) {
+    try {
+        sql << "DROP TABLE test" << cppdb::exec;
+    } catch (const cppdb::cppdb_error&) {
+        // Table does not exist.
+    }
 
-#include <sys/time.h>
+    const std::string query =
+        sql.engine() == "mysql"
+            ? "CREATE TABLE test (id INTEGER PRIMARY KEY, val VARCHAR(100)) ENGINE=InnoDB"
+            : "CREATE TABLE test (id INTEGER PRIMARY KEY, val VARCHAR(100))";
 
-class timer {
-public:
-	timer() = default;
-	void start() {
-		gettimeofday(&start_, 0);
-	}
-	void stop() {
-		gettimeofday(&stop_, 0);
-	}
-	double diff() const {
-		double udiff = (stop_.tv_sec - start_.tv_sec) * 1000000LL + stop_.tv_usec - start_.tv_usec;
-		return udiff * 1e-6;
-	}
+    sql << query << cppdb::exec;
+}
 
-private:
-	struct timeval start_;
-	struct timeval stop_;
-};
+void insert_records(cppdb::session& sql) {
+    cppdb::transaction transaction(sql);
+    cppdb::statement stmt = sql.prepare(
+        "INSERT INTO test (id, val) VALUES (?, ?)"
+    );
+    for (int i = 0; i < record_count; ++i) {
+        stmt.bind(1, i);
+        stmt.bind(2, test_value);
+        stmt.exec();
+        stmt.reset();
+    }
+    transaction.commit();
+}
 
-#endif
+double benchmark_select(cppdb::session& sql) {
+    std::mt19937 generator{std::random_device{}()};
+    std::uniform_int_distribution<int> distribution(0, record_count - 1);
 
-int main(int argc, char **argv) {
-	if (argc != 2) {
-		std::cerr << "[ERROR] Connection string required\n";
-		return 1;
-	}
-	try {
-		static const int max_val = 10000;
-		const std::string cs = argv[1];
-		cppdb::session sql(cs);
+    cppdb::statement stmt = sql.prepare(
+        "SELECT val FROM test WHERE id = ?"
+    );
 
-		std::cout << "===== CppDB Performance Test Report =====\n";
-		std::cout << "Connection: " << cs << '\n';
-		std::cout << "Engine: " << sql.engine() << '\n';
-		std::cout << "Records: " << max_val << '\n';
-		std::cout << "Iterations: " << max_val * 10 << '\n';
-		std::cout << "============================\n";
+    const Clock::time_point start = Clock::now();
+    for (int i = 0; i < query_count; ++i) {
+        std::string value;
 
-		try {
-			sql << "DROP TABLE test" << cppdb::exec;
-		} catch (...) {}
+        stmt.bind(1, distribution(generator));
+        stmt.row() >> value;
 
-		if (sql.engine() == "mysql")
-			sql << "create table test ( id integer primary key, val varchar(100)) Engine=innodb" << cppdb::exec;
-		else
-			sql << "create table test ( id integer primary key, val varchar(100))" << cppdb::exec;
+        if (value != test_value)
+            throw std::runtime_error("Unexpected query result");
 
-		std::cout << "[SETUP] Table created\n";
+        stmt.reset();
+    }
+    const Clock::time_point stop = Clock::now();
 
-		{
-			cppdb::transaction tr(sql);
-			for (int i = 0; i < max_val; i++) {
-				sql << "insert into test values(?,?)" << i << "Hello World" << cppdb::exec;
-			}
-			tr.commit();
-		}
+    return std::chrono::duration_cast<std::chrono::duration<double> >(
+        stop - start
+    ).count();
+}
 
-		std::cout << "[INSERT] Inserted " << max_val << " records\n";
+} // namespace
 
-		timer tm;
+int main(int argc, char* argv[]) {
+    if (argc != 2) {
+        std::cerr << "Usage: " << argv[0] << " <connection_string>\n";
+        return EXIT_FAILURE;
+    }
 
-		tm.start();
+    try {
+        const std::string connection = argv[1];
+        cppdb::session sql(connection);
 
-		for (int j = 0; j < max_val * 10; j++) {
-			std::string v;
-			sql << "select val from test where id = ?" << (rand() % max_val) << cppdb::row >> v;
-			if (v != "Hello World")
-				throw std::runtime_error("Wrong");
-		}
-		tm.stop();
+        print_report(sql, connection);
 
-		std::cout << "[SELECT] Completed " << max_val * 10 << " queries\n";
-		std::cout << "[TIME] " << tm.diff() << " seconds\n";
-	} catch (const std::exception &e) {
-		std::cerr << "[ERROR] " << e.what() << '\n';
-		return 1;
-	}
-	std::cout << "===== RESULT: OK =====\n";
-	return 0;
+        create_table(sql);
+        std::cout << "[SETUP] Table created\n";
+
+        insert_records(sql);
+        std::cout << "[INSERT] Inserted " << record_count << " records\n";
+
+        const double elapsed = benchmark_select(sql);
+
+        std::cout << "[SELECT] Completed " << query_count << " queries\n"
+                  << "[TIME] " << std::fixed << std::setprecision(6)
+                  << elapsed << " seconds\n";
+
+        std::cout << "===== RESULT: OK =====\n";
+
+    } catch (const std::exception& e) {
+        std::cerr << "[ERROR] " << e.what() << '\n';
+        return EXIT_FAILURE;
+    }
+
+    return EXIT_SUCCESS;
 }

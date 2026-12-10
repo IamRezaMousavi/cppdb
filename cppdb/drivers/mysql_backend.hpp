@@ -1220,14 +1220,14 @@ public:
 	///
 	/// Get the name of the driver, for example sqlite3, odbc
 	///
-	std::string driver() override {
+	std::string driver() const override {
 		return "mysql";
 	}
 	///
 	/// Get the name of the SQL Server, for example sqlite3, mssql, oracle, differs from driver() when
 	/// the backend supports multiple databases like odbc backend.
 	///
-	std::string engine() override {
+	std::string engine() const override {
 		return "mysql";
 	}
 

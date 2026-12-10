@@ -643,10 +643,10 @@ public:
 	~connection() override {
 		PQfinish(conn_);
 	}
-	std::string driver() override {
+	std::string driver() const override {
 		return "postgresql";
 	}
-	std::string engine() override {
+	std::string engine() const override {
 		return "postgresql";
 	}
 

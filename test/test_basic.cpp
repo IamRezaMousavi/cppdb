@@ -1,3 +1,6 @@
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <doctest/doctest.h>
+
 #include <cppdb/connection_specific.hpp>
 #include <cppdb/drivers/mysql_backend.hpp>
 #include <cppdb/drivers/odbc_backend.hpp>
@@ -5,195 +8,259 @@
 #include <cppdb/drivers/sqlite3_backend.hpp>
 #include <cppdb/frontend.hpp>
 
-#include <iostream>
-#include <sstream>
+#include <ctime>
+#include <memory>
 #include <string>
-
-#define TEST(x)                                      \
-	do {                                             \
-		if (x)                                       \
-			break;                                   \
-		std::ostringstream ss;                       \
-		ss << "Failed in " << __LINE__ << ' ' << #x; \
-		throw std::runtime_error(ss.str());          \
-	} while (0)
 
 class my_specific_a : public cppdb::connection_specific_data {
 public:
-	int val;
-	my_specific_a(int v = 0) : val(v) {}
+    int val;
+
+    explicit my_specific_a(int v = 0) : val(v) {}
 };
 
 class my_specific_b : public cppdb::connection_specific_data {
 public:
-	int val;
-	my_specific_b(int v = 0) : val(v) {}
+    int val;
+
+    explicit my_specific_b(int v = 0) : val(v) {}
 };
 
-int call_counter = 0;
+static int call_counter = 0;
 
-void caller(cppdb::session &) {
-	call_counter++;
+static void caller(cppdb::session &) {
+    ++call_counter;
 }
 
 struct functor_caller {
-	void operator()(cppdb::session &) const {
-		call_counter++;
-	}
+    void operator()(cppdb::session &) const {
+        ++call_counter;
+    }
 };
 
-template <typename T>
-std::ostream &operator<<(std::ostream &os, const cppdb::Optional<T> &opt) {
-	if (opt.has_value())
-		os << opt.value();
-	else
-		os << "nullopt";
-	return os;
+class database_fixture {
+public:
+    cppdb::session sql;
+    std::string connection_string;
+
+    explicit database_fixture(const std::string &cs)
+        : sql(cs), connection_string(cs) {
+        initialize();
+    }
+
+    void initialize() {
+        try {
+            sql << "DROP TABLE test" << cppdb::exec;
+        } catch (const cppdb::cppdb_error &) {
+        }
+
+        if (sql.engine() == "sqlite3") {
+            sql << "CREATE TABLE test ("
+                   "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, "
+                   "n INTEGER, f REAL, t TIMESTAMP, name TEXT)"
+                << cppdb::exec;
+        } else if (sql.engine() == "mysql") {
+            sql << "CREATE TABLE test ("
+                   "id INTEGER PRIMARY KEY AUTO_INCREMENT NOT NULL, "
+                   "n INTEGER, f REAL, t TIMESTAMP, name TEXT)"
+                << cppdb::exec;
+        } else if (sql.engine() == "postgresql") {
+            sql << "CREATE TABLE test ("
+                   "id SERIAL PRIMARY KEY NOT NULL, "
+                   "n INTEGER, f DOUBLE PRECISION, t TIMESTAMP, name TEXT)"
+                << cppdb::exec;
+        } else if (sql.engine() == "mssql") {
+            sql << "CREATE TABLE test ("
+                   "id INTEGER IDENTITY(1,1) PRIMARY KEY NOT NULL, "
+                   "n INTEGER, f DOUBLE PRECISION, t DATETIME, name TEXT)"
+                << cppdb::exec;
+        } else {
+            FAIL("Unknown database engine: " << sql.engine());
+        }
+    }
+
+    void insert_rows(const std::tm &t) {
+        {
+            cppdb::statement stat =
+                sql << "INSERT INTO test(n,f,t,name) VALUES(?,?,?,?)"
+                    << 10
+                    << 3.1415926565
+                    << t
+                    << "Hello 'World'";
+
+            stat.exec();
+
+            CHECK(stat.sequence_last("test_id_seq") == 1);
+            CHECK(stat.affected() == 1);
+        }
+
+        {
+            cppdb::statement stat =
+                sql << "INSERT INTO test(n,f,t,name) VALUES(?,?,?,?)"
+                    << cppdb::Optional<int>(10)
+                    << cppdb::Optional<float>(cppdb::nullopt)
+                    << cppdb::Optional<std::tm>(t)
+                    << cppdb::Optional<std::string>("Hello 'World'")
+                    << cppdb::exec;
+
+            CHECK(stat.sequence_last("test_id_seq") == 2);
+            CHECK(stat.affected() == 1);
+        }
+    }
+
+    void select_rows(const std::string &expected_time) {
+        cppdb::result res;
+
+        if (sql.engine() == "mssql") {
+            res = sql << "SELECT TOP 10 id,n,f,t,name FROM test";
+        } else {
+            res = sql << "SELECT id,n,f,t,name FROM test LIMIT 10";
+        }
+
+        int n = 0;
+
+        while (res.next()) {
+            cppdb::Optional<double> f = cppdb::nullopt;
+            int id = -1;
+            int k = -1;
+            std::tm atime = std::tm();
+            std::string name = "nonset";
+
+            res >> id >> k >> f >> atime >> name;
+
+            CHECK(id == n + 1);
+            CHECK(k == 10);
+
+            if (n == 0) {
+                REQUIRE(f.has_value());
+                CHECK(f.value() == doctest::Approx(3.1415926565));
+            } else {
+                CHECK_FALSE(f.has_value());
+            }
+
+            CHECK(asctime(&atime) == expected_time);
+            CHECK(name == "Hello 'World'");
+
+            ++n;
+        }
+
+        CHECK(n == 2);
+    }
+};
+
+static std::string connection_string() {
+    const char *env = std::getenv("CPPDB_CONNECTION_STRING");
+
+    return env ? env : "sqlite3:db=db.db";
 }
 
-int main(int argc, char **argv) {
-	std::string cs = "sqlite3:db=db.db";
-	if (argc >= 2) {
-		cs = argv[1];
-	}
+TEST_CASE("CppDB database CRUD") {
+    database_fixture db(connection_string());
 
-	try {
-		cppdb::session sql(cs);
+    std::time_t tt = std::time(NULL);
+    std::tm t = *std::localtime(&tt);
+    std::string torig = asctime(&t);
 
-		std::cout << "===== CppDB Basic Test Report =====\n";
-		std::cout << "Version: " << cppdb::version_string() << " (" << cppdb::version_number() << ")\n";
-		std::cout << "Connection: " << cs << '\n';
-		std::cout << "Engine: " << sql.engine() << '\n';
-		std::cout << "======================\n";
+    SUBCASE("Insert rows") {
+        db.insert_rows(t);
+    }
 
-		try {
-			sql << "DROP TABLE test" << cppdb::exec;
-		} catch (const cppdb::cppdb_error &e) {}
-		if (sql.engine() == "sqlite3") {
-			sql << "create table test ( id integer primary key autoincrement not null, "
-				   "n integer, f real , t timestamp ,name text )"
-				<< cppdb::exec;
-		} else if (sql.engine() == "mysql") {
-			sql << "create table test ( id integer primary key auto_increment not null, "
-				   "n integer, f real , t timestamp ,name text )"
-				<< cppdb::exec;
-		} else if (sql.engine() == "postgresql") {
-			sql << "create table test ( id  serial  primary key not null "
-				   ",n integer, f double precision , t timestamp ,name text )"
-				<< cppdb::exec;
-		} else if (sql.engine() == "mssql") {
-			sql << "create table test ( id integer identity(1,1) primary key not null "
-				   ",n integer, f double precision , t datetime ,name text )"
-				<< cppdb::exec;
-		} else {
-			std::cerr << "Unknown engine: " << sql.engine() << std::endl;
-			return 1;
-		}
-		std::time_t tt = std::time(NULL);
-		std::tm t = *std::localtime(&tt);
-		std::string torig = asctime(&t);
-		std::cout << "[TIME] " << torig << '\n';
-		int n;
-		long long rowid;
-		{
-			cppdb::statement stat = sql << "insert into test(n,f,t,name) values(?,?,?,?)" << 10 << 3.1415926565 << t
-										<< "Hello \'World\'";
-			stat.exec();
-			rowid = stat.sequence_last("test_id_seq");
-			TEST(rowid == 1);
-			TEST(stat.affected() == 1);
-			std::cout << "[INSERT] ID=" << rowid << " | affected=" << stat.affected() << "\n";
-		}
-		{
-			cppdb::statement stat = sql << "insert into test(n,f,t,name) values(?,?,?,?)" << cppdb::Optional<int>(10)
-										<< cppdb::Optional<float>(cppdb::nullopt) << cppdb::Optional<std::tm>(t)
-										<< cppdb::Optional<std::string>("Hello \'World\'") << cppdb::exec;
-			rowid = stat.sequence_last("test_id_seq");
-			std::cout << "[INSERT] ID=" << rowid << " | affected=" << stat.affected() << "\n";
-			TEST(rowid == 2);
-			TEST(stat.affected() == 1);
-		}
+    SUBCASE("Select rows") {
+        db.insert_rows(t);
+        db.select_rows(torig);
+    }
 
-		cppdb::result res;
-		if (sql.engine() == "mssql")
-			res = sql << "select top 10 id,n,f,t,name from test";
-		else
-			res = sql << "select id,n,f,t,name from test limit 10";
-		n = 0;
-		while (res.next()) {
-			cppdb::Optional<double> f = cppdb::nullopt;
-			int id = -1, k = -1;
-			std::tm atime = std::tm();
-			std::string name = "nonset";
-			res >> id >> k >> f >> atime >> name;
+    SUBCASE("Select a single row") {
+        db.insert_rows(t);
 
-			std::cout << "[SELECT RESULTS]\n";
-			std::cout << "id | n | f | name | time\n";
-			std::cout << "----------------------------------------\n";
-			std::cout << id << " | " << k << " | " << f << " | " << name << " | " << asctime(&atime) << '\n';
+        cppdb::result res =
+            db.sql << "SELECT n FROM test WHERE id=?" << 1 << cppdb::row;
 
-			TEST(id == n + 1);
-			TEST(k == 10);
-			TEST(n == 0 ? f.value() == 3.1415926565 : !f.has_value());
-			TEST(n == 0 ? f.has_value() : !f.has_value());
-			TEST(asctime(&atime) == torig);
-			TEST(name == "Hello 'World'");
-			n++;
-		}
-		TEST(n == 2);
+        REQUIRE_FALSE(res.empty());
 
-		res = sql << "SELECT n FROM test WHERE id=?" << 1 << cppdb::row;
-		TEST(!res.empty());
-		int val;
-		res >> val;
-		TEST(val == 10);
-		res.clear();
+        int val = 0;
+        res >> val;
 
-		cppdb::statement stat = sql << "delete from test where 1<>0" << cppdb::exec;
-		std::cout << "[DELETE] affected=" << stat.affected() << '\n';
-		TEST(stat.affected() == 2);
-		TEST(!stat.empty());
-		stat.clear();
-		TEST(stat.empty());
-		TEST(cppdb::statement().empty());
+        CHECK(val == 10);
 
-		sql.reset_specific(std::make_shared<my_specific_a>(10));
-		TEST(sql.get_specific<my_specific_b>() == nullptr);
-		TEST(sql.get_specific<my_specific_a>() != nullptr);
-		TEST(sql.get_specific<my_specific_a>()->val == 10);
-		sql.reset_specific(std::make_shared<my_specific_b>(20));
-		TEST(sql.get_specific<my_specific_b>() != nullptr);
-		TEST(sql.get_specific<my_specific_a>() != nullptr);
-		TEST(sql.get_specific<my_specific_a>()->val == 10);
-		TEST(sql.get_specific<my_specific_b>()->val == 20);
-		sql.reset_specific<my_specific_b>();
-		TEST(sql.get_specific<my_specific_b>() == nullptr);
-		TEST(sql.get_specific<my_specific_a>() != nullptr);
-		auto p = sql.release_specific<my_specific_a>();
-		TEST(p != nullptr);
-		p.reset();
-		TEST(sql.get_specific<my_specific_a>() == 0);
-		TEST(sql.release_specific<my_specific_a>() == 0);
-		std::cout << "[SPECIFIC] OK\n";
+        res.clear();
+    }
 
-		TEST(call_counter == 0);
-		TEST(sql.once_called() == false);
-		sql.once(&caller);
-		TEST(sql.once_called() == true);
-		TEST(call_counter == 1);
-		sql.once(&caller);
-		TEST(call_counter == 1);
-		sql.close();
-		bool have_pool = cs.find("@pool_size") != std::string::npos;
-		sql.open(cs);
-		TEST(sql.once_called() == have_pool);
-		sql.once(functor_caller());
-		TEST(have_pool ? call_counter == 1 : call_counter == 2);
-		std::cout << "[ONCE] call_counter=" << call_counter << '\n';
-	} catch (const std::exception &e) {
-		std::cerr << "[ERROR] " << e.what() << '\n';
-		return 1;
-	}
-	std::cout << "===== RESULT: OK =====\n";
-	return 0;
+    SUBCASE("Delete rows") {
+        db.insert_rows(t);
+
+        cppdb::statement stat =
+            db.sql << "DELETE FROM test WHERE 1<>0" << cppdb::exec;
+
+        CHECK(stat.affected() == 2);
+        CHECK_FALSE(stat.empty());
+
+        stat.clear();
+
+        CHECK(stat.empty());
+        CHECK(cppdb::statement().empty());
+    }
+}
+
+TEST_CASE("CppDB connection specific data") {
+    cppdb::session sql(connection_string());
+
+    sql.reset_specific(std::make_shared<my_specific_a>(10));
+
+    CHECK(sql.get_specific<my_specific_b>() == nullptr);
+    REQUIRE(sql.get_specific<my_specific_a>() != nullptr);
+    CHECK(sql.get_specific<my_specific_a>()->val == 10);
+
+    sql.reset_specific(std::make_shared<my_specific_b>(20));
+
+    CHECK(sql.get_specific<my_specific_b>() != nullptr);
+    CHECK(sql.get_specific<my_specific_a>() != nullptr);
+    CHECK(sql.get_specific<my_specific_a>()->val == 10);
+    CHECK(sql.get_specific<my_specific_b>()->val == 20);
+
+    sql.reset_specific<my_specific_b>();
+
+    CHECK(sql.get_specific<my_specific_b>() == nullptr);
+    CHECK(sql.get_specific<my_specific_a>() != nullptr);
+
+    std::shared_ptr<my_specific_a> p =
+        sql.release_specific<my_specific_a>();
+
+    REQUIRE(p != nullptr);
+
+    p.reset();
+
+    CHECK(sql.get_specific<my_specific_a>() == nullptr);
+    CHECK(sql.release_specific<my_specific_a>() == nullptr);
+}
+
+TEST_CASE("CppDB once callback") {
+    cppdb::session sql(connection_string());
+
+    call_counter = 0;
+
+    CHECK(call_counter == 0);
+    CHECK_FALSE(sql.once_called());
+
+    sql.once(&caller);
+
+    CHECK(sql.once_called());
+    CHECK(call_counter == 1);
+
+    sql.once(&caller);
+
+    CHECK(call_counter == 1);
+
+    sql.close();
+
+    const bool have_pool =
+        connection_string().find("@pool_size") != std::string::npos;
+
+    sql.open(connection_string());
+
+    CHECK(sql.once_called() == have_pool);
+
+    sql.once(functor_caller());
+
+    CHECK(call_counter == (have_pool ? 1 : 2));
 }

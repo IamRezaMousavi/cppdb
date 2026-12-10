@@ -372,10 +372,10 @@ public:
 		}
 		return result;
 	}
-	std::string driver() override {
+	std::string driver() const override {
 		return "sqlite3";
 	}
-	std::string engine() override {
+	std::string engine() const override {
 		return "sqlite3";
 	}
 

@@ -155,10 +155,10 @@ public:
 	std::string escape(const char *, const char *) override {
 		throw cppdb::not_supported_by_backend("not supported");
 	}
-	std::string driver() override {
+	std::string driver() const override {
 		return "dummy";
 	}
-	std::string engine() override {
+	std::string engine() const override {
 		return "dummy";
 	}
 };

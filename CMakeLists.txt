@@ -9,12 +9,12 @@ if (CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
   set(CPPDB_IS_MAIN_PROJECT ON)
 endif()
 
-option(WITH_SQLITE "Enable SQLite backend" OFF)
+option(WITH_SQLITE "Enable SQLite backend" ON)
 option(WITH_MYSQL "Enable MySQL backend" ON)
-option(WITH_PQ "Enable PostgreSQL backend" OFF)
-option(WITH_ODBC "Enable ODBC backend" OFF)
-option(WITH_TEST "Enable Tests" OFF)
-option(WITH_EXAMPLE "Enable Examples" OFF)
+option(WITH_PQ "Enable PostgreSQL backend" ON)
+option(WITH_ODBC "Enable ODBC backend" ON)
+option(WITH_TEST "Enable Tests" ON)
+option(WITH_EXAMPLE "Enable Examples" ON)
 option(WITH_INSTALL "Add install step" ${CPPDB_IS_MAIN_PROJECT})
 
 set(CMAKE_CXX_STANDARD 11)
@@ -104,24 +104,15 @@ if(WITH_ODBC)
   target_link_libraries(${PROJECT_NAME} PUBLIC cppdb::odbc)
 endif()
 
-# tests
+# Tests
 if(WITH_TEST)
-  add_executable(test_perf test/test_perf.cpp)
-  add_executable(test_basic test/test_basic.cpp)
-  add_executable(test_backend test/test_backend.cpp)
-  add_executable(test_caching test/test_caching.cpp)
-  target_link_libraries(test_perf ${PROJECT_NAME})
-  target_link_libraries(test_basic ${PROJECT_NAME})
-  target_link_libraries(test_backend ${PROJECT_NAME})
-  target_link_libraries(test_caching ${PROJECT_NAME})
+  enable_testing()
+  add_subdirectory(test)
 endif()
 
-# examples
+# Examples
 if(WITH_EXAMPLE)
-  add_executable(example examples/example1.cpp)
-  target_link_libraries(example cppdb::cppdb cppdb::sqlite3)
-  add_executable(example_logging examples/examplelogging.cpp)
-  target_link_libraries(example_logging cppdb::cppdb cppdb::mysql)
+  add_subdirectory(examples)
 endif()
 
 if(WITH_INSTALL)
