@@ -1,0 +1,46 @@
+name: Cpp CI
+
+on: [push, pull_request]
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mariadb:13.1
+        env:
+          MYSQL_DATABASE: test1
+          MYSQL_USER: test1
+          MYSQL_PASSWORD: test1
+          MYSQL_ROOT_PASSWORD: rootpass
+        ports:
+          - 3306:3306
+      postgres:
+        image: postgres:18.7-alpine3.24
+        env:
+          POSTGRES_DB: test1
+          POSTGRES_USER: test1
+          POSTGRES_PASSWORD: test1
+        ports:
+          - 5432:5432
+
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v7
+
+    - name: Install dependencies
+      run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ libsqlite3-dev libmariadb-dev libpq-dev unixodbc-dev doctest-dev
+
+    - name: Configure
+      run: cmake -B build -DWITH_TEST=1 -DWITH_EXAMPLE=1 -DWITH_SQLITE=1 -DWITH_MYSQL=1 -DWITH_PQ=1 -DWITH_ODBC=1
+
+    - name: Build
+      run: cmake --build build --parallel
+
+    - name: Run tests
+      run: |
+        mysqladmin ping -h 127.0.0.1 -P 3306 -utest1 -ptest1
+        pg_isready -h 127.0.0.1 -p 5432 -U test1
+        bash ./test/run_test.bash
